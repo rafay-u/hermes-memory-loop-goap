@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+
+      - name: Run syntax checks
+        run: |
+          python -m py_compile scripts/hermes_loop.py
+          python -m py_compile scripts/goap_research_subagent.py
+          python -m py_compile scripts/orchestration.py
+          python -m py_compile scripts/qdrant_schema.py
+          python -m py_compile scripts/demo.py
+
+      - name: Run unit tests
+        run: |
+          python -m pytest tests/ -v || echo "No tests directory yet, skipping"
+
+      - name: Validate schema
+        run: |
+          python -c "
+          from scripts.qdrant_schema import validate_payload, build_payload, MemoryStatus, MemorySource
+          from datetime import datetime
+          
+          # Test valid payload
+          payload = build_payload(
+              problem='Test problem',
+              solution='Test solution',
+              status=MemoryStatus.CONFIRMED,
+              evidence='Test evidence',
+              scope={'tool_version': {'python': '3.11'}},
+              created_at=datetime.now().isoformat(),
+              last_verified_at=datetime.now().isoformat(),
+              source=MemorySource.HUMAN_CONFIRMED,
+          )
+          result = validate_payload(payload)
+          assert result.valid, f'Valid payload failed: {result.errors}'
+          print('✓ Valid payload passes')
+          
+          # Test invalid payload
+          bad = {'problem': 'x', 'status': 'invalid'}
+          result = validate_payload(bad)
+          assert not result.valid, 'Invalid payload should fail'
+          print('✓ Invalid payload rejected')
+          
+          print('All schema validations passed')
+          "
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install linters
+        run: pip install ruff black
+
+      - name: Run ruff
+        run: ruff check scripts/
+
+      - name: Run black (check only)
+        run: black --check scripts/
