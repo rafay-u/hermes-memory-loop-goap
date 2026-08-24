@@ -14,9 +14,9 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct, VectorParams, Distance
@@ -70,24 +70,24 @@ class MemoryRecord:
     solution: str
     status: MemoryStatus
     evidence: str
-    scope: Dict[str, Any]
+    scope: dict[str, Any]
     created_at: str
     last_verified_at: str
     source: MemorySource
-    supersedes: Optional[str] = None
+    supersedes: str | None = None
     score: float = 0.0  # Computed at retrieval time
 
 
 @dataclass
 class EnvFacts:
     """Current environment facts for scope checking"""
-    tool_versions: Dict[str, str] = field(default_factory=dict)
+    tool_versions: dict[str, str] = field(default_factory=dict)
     os: str = ""
-    configs: Dict[str, str] = field(default_factory=dict)
+    configs: dict[str, str] = field(default_factory=dict)
     notes: str = ""
 
 
-def embed(text: str) -> List[float]:
+def embed(text: str) -> list[float]:
     """Generate embedding via Ollama"""
     return ollama.embeddings(model=EMBED_MODEL, prompt=text)["embedding"]
 
@@ -96,14 +96,14 @@ def freshness_decay(last_verified_at: str) -> float:
     """Compute freshness decay factor (0-1) based on age"""
     try:
         verified = datetime.fromisoformat(last_verified_at.replace('Z', '+00:00'))
-        age_days = (datetime.now() - verified.replace(tzinfo=None)).days
+        age_days = (datetime.now(timezone.utc) - verified.replace(tzinfo=timezone.utc)).days
         # Exponential decay with half-life
         return 0.5 ** (age_days / FRESHNESS_HALF_LIFE_DAYS)
-    except Exception:
+    except ValueError:
         return 0.5  # Default moderate decay if parsing fails
 
 
-def scope_match(candidate_scope: Dict[str, Any], env: EnvFacts) -> tuple[bool, List[str]]:
+def scope_match(candidate_scope: dict[str, Any], env: EnvFacts) -> tuple[bool, list[str]]:
     """
     Check if candidate's scope matches current environment.
     Returns (matches, list_of_mismatches)
@@ -145,7 +145,7 @@ class HermesMemoryLoop:
                     vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
                 )
     
-    def retrieve_and_rank(self, problem: str, env: EnvFacts, top_k: int = 10) -> List[MemoryRecord]:
+    def retrieve_and_rank(self, problem: str, env: EnvFacts, top_k: int = 10) -> list[MemoryRecord]:
         """Step 2-3: Retrieve and rank candidates by score"""
         vec = embed(problem)
         hits = self.qdrant.query_points(COLLECTION, query=vec, limit=top_k).points
@@ -181,7 +181,7 @@ class HermesMemoryLoop:
                 record.score = similarity * status_w * freshness
                 
                 candidates.append(record)
-            except Exception as e:
+            except (ValueError, KeyError) as e:
                 print(f"Error parsing memory {hit.id}: {e}")
                 continue
         
@@ -189,11 +189,11 @@ class HermesMemoryLoop:
         candidates.sort(key=lambda r: r.score, reverse=True)
         return candidates
     
-    def scope_check(self, candidate: MemoryRecord, env: EnvFacts) -> tuple[bool, List[str]]:
+    def scope_check(self, candidate: MemoryRecord, env: EnvFacts) -> tuple[bool, list[str]]:
         """Step 4: Scope check against current environment"""
         return scope_match(candidate.scope, env)
     
-    def state_candidate(self, candidate: MemoryRecord, env: EnvFacts, mismatches: List[str]) -> str:
+    def state_candidate(self, candidate: MemoryRecord, env: EnvFacts, mismatches: list[str]) -> str:
         """Step 5: State the candidate out loud"""
         scope_str = json.dumps(candidate.scope, indent=2) if candidate.scope else "{}"
         msg = (
@@ -214,7 +214,7 @@ class HermesMemoryLoop:
         Step 6-7: Apply candidate and write back result.
         Returns the updated/new memory record.
         """
-        now = datetime.now().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         if worked:
             if changes_made:
@@ -273,10 +273,10 @@ class HermesMemoryLoop:
         return new_record
     
     def write_hypothesis(self, problem: str, solution: str, evidence: str, 
-                         scope: Dict[str, Any], source: MemorySource = MemorySource.SELF_DIAGNOSED,
-                         supersedes: Optional[str] = None) -> MemoryRecord:
+                         scope: dict[str, Any], source: MemorySource = MemorySource.SELF_DIAGNOSED,
+                         supersedes: str | None = None) -> MemoryRecord:
         """Write a new hypothesis memory (Step 7 for failed fix with new hypothesis)"""
-        now = datetime.now().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         record = MemoryRecord(
             id=str(uuid.uuid4()),
             problem=problem,
@@ -292,7 +292,7 @@ class HermesMemoryLoop:
         self._upsert_memory(record)
         return record
     
-    def reopen_on_contradiction(self, memory_id: str, reason: str) -> Optional[MemoryRecord]:
+    def reopen_on_contradiction(self, memory_id: str, reason: str) -> MemoryRecord | None:
         """Step 8: Downgrade confirmed memory to hypothesis on contradiction"""
         # Fetch existing
         points = self.qdrant.retrieve(COLLECTION, ids=[memory_id])
@@ -304,7 +304,7 @@ class HermesMemoryLoop:
             return None  # Only reopen confirmed memories
         
         # Create new hypothesis record superseding the old
-        now = datetime.now().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         new_record = MemoryRecord(
             id=str(uuid.uuid4()),
             problem=payload.get("problem", ""),

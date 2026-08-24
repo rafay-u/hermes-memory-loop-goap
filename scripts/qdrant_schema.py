@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class MemoryStatus(str, Enum):
@@ -48,11 +48,11 @@ OPTIONAL_FIELDS = ["supersedes"]
 @dataclass
 class ValidationResult:
     valid: bool
-    errors: List[str]
-    warnings: List[str]
+    errors: list[str]
+    warnings: list[str]
 
 
-def validate_payload(payload: Dict[str, Any]) -> ValidationResult:
+def validate_payload(payload: dict[str, Any]) -> ValidationResult:
     """Validate a memory payload against the schema"""
     errors = []
     warnings = []
@@ -83,7 +83,7 @@ def validate_payload(payload: Dict[str, Any]) -> ValidationResult:
         if date_field in payload:
             try:
                 datetime.fromisoformat(payload[date_field].replace('Z', '+00:00'))
-            except Exception:
+            except ValueError:
                 warnings.append(f"Field '{date_field}' may not be valid ISO format: {payload[date_field]}")
     
     # Validate supersedes is string or null
@@ -113,12 +113,12 @@ def build_payload(
     solution: str,
     status: MemoryStatus,
     evidence: str,
-    scope: Dict[str, Any],
+    scope: dict[str, Any],
     created_at: str,
     last_verified_at: str,
     source: MemorySource,
-    supersedes: Optional[str] = None,
-) -> Dict[str, Any]:
+    supersedes: str | None = None,
+) -> dict[str, Any]:
     """Build a valid payload dict"""
     return {
         "problem": problem,

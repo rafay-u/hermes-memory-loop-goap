@@ -14,9 +14,9 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import requests
 from qdrant_client import QdrantClient
@@ -42,8 +42,8 @@ class ResearchTask:
     scope: ResearchScope
     problem: str                    # Problem statement or memory_id for sweep
     env_facts: EnvFacts
-    constraints: Dict[str, Any] = field(default_factory=dict)  # e.g., max_sources, timeout
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    constraints: dict[str, Any] = field(default_factory=dict)  # e.g., max_sources, timeout
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 @dataclass
@@ -53,12 +53,12 @@ class CandidateMemory:
     problem: str
     solution: str
     evidence: str
-    sources: List[Dict[str, str]]  # [{"url": "...", "title": "...", "excerpt": "..."}]
+    sources: list[dict[str, str]]  # [{"url": "...", "title": "...", "excerpt": "..."}]
     tested: bool = False
-    test_result: Optional[str] = None
-    scope: Dict[str, Any] = field(default_factory=dict)
+    test_result: str | None = None
+    scope: dict[str, Any] = field(default_factory=dict)
     confidence: float = 0.0
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class GOAPResearchSubagent:
@@ -74,7 +74,7 @@ class GOAPResearchSubagent:
         """Load staging queue from disk"""
         try:
             with open(self.staging_queue_path, 'r') as f:
-                self.staging_queue: List[CandidateMemory] = [
+                self.staging_queue: list[CandidateMemory] = [
                     CandidateMemory(**item) for item in json.load(f)
                 ]
         except FileNotFoundError:
@@ -135,7 +135,7 @@ class GOAPResearchSubagent:
         print(f"[GOAP] Staged candidate for task {task.task_id} (confidence={candidate.confidence:.2f})")
         return candidate
     
-    def _research_problem(self, problem: str, constraints: Dict) -> List[Dict[str, str]]:
+    def _research_problem(self, problem: str, constraints: dict) -> list[dict[str, str]]:
         """
         Research the problem using available tools.
         Returns list of sources with provenance.
@@ -157,7 +157,7 @@ class GOAPResearchSubagent:
                     "excerpt": payload.get("solution", "")[:200],
                     "score": float(hit.score),
                 })
-        except Exception as e:
+        except (ConnectionError, TimeoutError, ValueError) as e:
             print(f"[GOAP] Memory search error: {e}")
         
         # 2. Web search (if available)
@@ -170,7 +170,7 @@ class GOAPResearchSubagent:
         
         return sources[:max_sources]
     
-    def _synthesize_solution(self, problem: str, sources: List[Dict]) -> tuple[str, str]:
+    def _synthesize_solution(self, problem: str, sources: list[dict]) -> tuple[str, str]:
         """
         Synthesize a solution from gathered sources.
         Returns (solution_text, evidence_text).
@@ -195,7 +195,7 @@ class GOAPResearchSubagent:
         
         return solution, evidence
     
-    def _test_solution(self, problem: str, solution: str, env: EnvFacts) -> tuple[bool, Optional[str]]:
+    def _test_solution(self, problem: str, solution: str, env: EnvFacts) -> tuple[bool, str | None]:
         """
         Test the proposed fix in isolated/sandboxed context.
         Returns (tested: bool, test_result: str or None).
@@ -216,7 +216,7 @@ class GOAPResearchSubagent:
         
         return False, None
     
-    def _build_scope(self, env: EnvFacts, tested: bool) -> Dict[str, Any]:
+    def _build_scope(self, env: EnvFacts, tested: bool) -> dict[str, Any]:
         """Build scope dict for the candidate"""
         scope = {
             "tool_version": env.tool_versions,
@@ -231,7 +231,7 @@ class GOAPResearchSubagent:
             scope["verification"] = "documentation_only"
         return scope
     
-    def _compute_confidence(self, sources: List[Dict], tested: bool, test_result: Optional[str]) -> float:
+    def _compute_confidence(self, sources: list[dict], tested: bool, test_result: str | None) -> float:
         """Compute confidence score for candidate"""
         base = min(len(sources) * 0.15, 0.6)  # Up to 0.6 from sources
         if tested:
@@ -240,25 +240,23 @@ class GOAPResearchSubagent:
                 base += 0.1
         return min(base, 0.95)  # Cap at 0.95 (never "confirmed" without human/Hermes gate)
     
-    def get_staged_candidates(self) -> List[CandidateMemory]:
+    def get_staged_candidates(self) -> list[CandidateMemory]:
         """Get all staged candidates awaiting gate"""
         return self.staging_queue
     
-    def pop_staged_candidate(self, task_id: str) -> Optional[CandidateMemory]:
+    def pop_staged_candidate(self, task_id: str) -> CandidateMemory | None:
         """Remove and return a staged candidate by task_id"""
         for i, c in enumerate(self.staging_queue):
             if c.task_id == task_id:
                 return self.staging_queue.pop(i)
         return None
     
-    def sweep_aging_confirmed(self, max_age_days: int = 30, limit: int = 10) -> List[ResearchTask]:
+    def sweep_aging_confirmed(self, max_age_days: int = 30, limit: int = 10) -> list[ResearchTask]:
         """
         Find aging confirmed memories and create sweep tasks.
         Called periodically (e.g., weekly cron).
         """
-        from datetime import timedelta
-        
-        cutoff = datetime.now() - timedelta(days=max_age_days)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
         cutoff_str = cutoff.isoformat()
         
         # Query for confirmed memories older than cutoff
@@ -290,7 +288,7 @@ class GOAPResearchSubagent:
         return tasks[:limit]
 
 
-def create_gap_fill_task(problem: str, env_facts: EnvFacts, task_id: str = None) -> ResearchTask:
+def create_gap_fill_task(problem: str, env_facts: EnvFacts, task_id: str | None = None) -> ResearchTask:
     """Helper to create a gap-fill research task"""
     return ResearchTask(
         task_id=task_id or str(uuid.uuid4())[:8],
